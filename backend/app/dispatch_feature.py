@@ -86,22 +86,27 @@ def jobs():
         ]
 
 
+def acquire(conn, worker: str, now: float | None = None) -> dict:
+    """在调用方持有的连接与事务里领取一条投递，供普通领取和候补兑现复用。"""
+    now = time.time() if now is None else now
+    row = conn.execute(
+        "SELECT id FROM deliveries WHERE done=0 AND COALESCE(expires,0)<=? ORDER BY id LIMIT 1",
+        (now,),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(409, "暂时没有可领取的投递")
+    token = uuid4().hex
+    conn.execute(
+        "UPDATE deliveries SET worker=?,token=?,expires=? WHERE id=?",
+        (worker, token, now + 60, row["id"]),
+    )
+    return dict(id=row["id"], token=token, expires=now + 60)
+
+
 @router.post("/claim")
 def claim(item: Lease):
     with database() as conn:
-        now = time.time()
-        row = conn.execute(
-            "SELECT id FROM deliveries WHERE done=0 AND COALESCE(expires,0)<=? ORDER BY id LIMIT 1",
-            (now,),
-        ).fetchone()
-        if row is None:
-            raise HTTPException(409, "暂时没有可领取的投递")
-        token = uuid4().hex
-        conn.execute(
-            "UPDATE deliveries SET worker=?,token=?,expires=? WHERE id=?",
-            (item.worker, token, now + 60, row["id"]),
-        )
-        return dict(id=row["id"], token=token, expires=now + 60)
+        return acquire(conn, item.worker)
 
 
 @router.post("/jobs/{job_id}/ack")
